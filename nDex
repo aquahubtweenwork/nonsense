@@ -150,6 +150,7 @@ local EmbeddedModules = {
 			local getDescendants = game.GetDescendants
 			local getTextSize = service.TextService.GetTextSize
 			local updateDebounce,refreshDebounce = false,false
+			local updateVersion, refreshVersion = 0, 0
 			local nilNode = {Obj = Instance.new("Folder")}
 			local idCounter = 0
 			local scrollV,scrollH,clipboard
@@ -829,27 +830,39 @@ local EmbeddedModules = {
 			end
 
 			Explorer.PerformUpdate = function(instant)
+				if updateDebounce and not instant then return end
+				updateVersion = updateVersion + 1
+				local version = updateVersion
 				updateDebounce = true
-				Lib.FastWait(not instant and 0.1)
-				if not updateDebounce then return end
-				updateDebounce = false
-				if not Explorer.Window:IsVisible() then return end
-				Explorer.Update()
-				Explorer.Refresh()
+				local function flush()
+					if version ~= updateVersion then return end
+					updateDebounce = false
+					if not Explorer.Window:IsVisible() then return end
+					Explorer.Update()
+					Explorer.Refresh()
+				end
+				if instant then flush() else task.delay(0.1, flush) end
 			end
 
 			Explorer.ForceUpdate = function(norefresh)
+				updateVersion = updateVersion + 1
+				refreshVersion = refreshVersion + 1
+				refreshDebounce = false
 				updateDebounce = false
 				Explorer.Update()
 				if not norefresh then Explorer.Refresh() end
 			end
 
 			Explorer.PerformRefresh = function()
+				if refreshDebounce or updateDebounce then return end
 				refreshDebounce = true
-				Lib.FastWait(0.1)
-				refreshDebounce = false
-				if updateDebounce or not Explorer.Window:IsVisible() then return end
-				Explorer.Refresh()
+				local version = refreshVersion
+				task.delay(0.1, function()
+					if version ~= refreshVersion then return end
+					refreshDebounce = false
+					if updateDebounce or not Explorer.Window:IsVisible() then return end
+					Explorer.Refresh()
+				end)
 			end
 
 			Explorer.IsNodeVisible = function(node)
@@ -3034,6 +3047,19 @@ local EmbeddedModules = {
 				local window = Lib.Window.new()
 				Explorer.Window = window
 				window:SetTitle("Explorer")
+				local dockButton = Instance.new("TextButton")
+				dockButton.Name = "Dock"
+				dockButton.Text = "Dock"
+				dockButton.Font = Enum.Font.SourceSans
+				dockButton.TextSize = 14
+				dockButton.TextColor3 = Settings.Theme.Text
+				dockButton.BackgroundColor3 = Settings.Theme.Button
+				dockButton.BorderSizePixel = 0
+				dockButton.Position = UDim2.new(1, -48, 0, 1)
+				dockButton.Size = UDim2.fromOffset(44, 18)
+				dockButton.Parent = toolBar
+				toolBar.SearchFrame.Size = UDim2.new(1, -54, 0, 18)
+				dockButton.Activated:Connect(function() window:Dock() end)
 				window.GuiElems.Line.Position = UDim2.new(0,0,0,22)
 
 				Explorer.InitEntryTemplate()
@@ -3139,6 +3165,17 @@ local EmbeddedModules = {
 				end
 
 				Explorer.SetupConnections()
+				window.Gui.Destroying:Connect(function()
+					updateVersion = updateVersion + 1
+					refreshVersion = refreshVersion + 1
+					if descendantAddedCon then descendantAddedCon:Disconnect() end
+					if descendantRemovingCon then descendantRemovingCon:Disconnect() end
+					if itemChangedCon then itemChangedCon:Disconnect() end
+					if Explorer.HotkeyCon then Explorer.HotkeyCon:Disconnect() end
+					for _, listeners in pairs(nilCons) do
+						for _, con in ipairs(listeners) do con:Disconnect() end
+					end
+				end)
 
 				local insts = getDescendants(game)
 				if Main.Elevated then
@@ -5567,9 +5604,7 @@ local EmbeddedModules = {
 			end)()
 
 			Lib.FastWait = function(s)
-				if not s then return signalWait(renderStepped) end
-				local start = tick()
-				while tick() - start < s do signalWait(renderStepped) end
+				return task.wait(s or 0)
 			end
 
 			Lib.ButtonAnim = function(button,data)
@@ -5680,7 +5715,7 @@ local EmbeddedModules = {
 					if con then con:Disconnect() con = nil end
 					if target then
 						con = target.Changed:Connect(function(prop)
-							if not disabled and prop == "AbsolutePosition" or prop == "AbsoluteSize" then
+						if not disabled and (prop == "AbsolutePosition" or prop == "AbsoluteSize") then
 								update()
 							end
 						end)
@@ -6827,6 +6862,7 @@ local EmbeddedModules = {
 										releaseEvent:Disconnect()
 										if mouseEvent then mouseEvent:Disconnect() end
 										guiDragging = false
+										ButtonDown = false
 										alignIndicator.Parent = nil
 										if alignInsertSide then
 											if alignInsertSide == "bottom" then
@@ -6846,7 +6882,7 @@ local EmbeddedModules = {
 								end)
 
 								mouseEvent = service.UserInputService.InputChanged:Connect(function(input)
-									if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) and self.Draggable and not self.Closed and ButtonDown then
+									if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) and self.Draggable and not self.Closed and (ButtonDown or input.UserInputType == Enum.UserInputType.Touch) then
 										if self.Aligned then
 											if leftSide.Resizing or rightSide.Resizing then return end
 											local posX, posY = input.Position.X - offX, input.Position.Y - offY
@@ -6861,7 +6897,7 @@ local EmbeddedModules = {
 											guiMain.Position = UDim2.new(0, posX, 0, posY)
 
 											if self.Resizable and self.Alignable then
-												if inputX < 25 then
+												if inputX < ((not leftSide.Hidden and #leftSide.Windows > 0) and leftSide.Width or 40) then
 													if sideHasRoom(leftSide, self.MinY or 100) then
 														local insertPos, range = getSideInsertPos(leftSide, inputY)
 														alignIndicator.Indicator.Position = UDim2.new(0, -15, 0, range[1])
@@ -6871,7 +6907,7 @@ local EmbeddedModules = {
 														alignInsertSide = "left"
 														return
 													end
-												elseif inputX >= maxX - 25 then
+												elseif inputX >= maxX - ((not rightSide.Hidden and #rightSide.Windows > 0) and rightSide.Width or 40) then
 													if sideHasRoom(rightSide, self.MinY or 100) then
 														local insertPos, range = getSideInsertPos(rightSide, inputY)
 														alignIndicator.Indicator.Position = UDim2.new(0, maxX - 25, 0, range[1])
@@ -7273,6 +7309,11 @@ local EmbeddedModules = {
 				end
 
 				funcs.SetAligned = function(self,val)
+					if not val and self.Side then
+						self.LastDockSide = self.Side
+						self.LastDockPos = self.SidePos
+						self.LastDockSize = self.SizeY
+					end
 					self.Aligned = val
 					self:SetResizableInternal(not val)
 					self.GuiElems.Main.Active = not val
@@ -7304,6 +7345,17 @@ local EmbeddedModules = {
 					return self.Elements[name]
 				end
 
+				funcs.Dock = function(self)
+					if self.Closed or not self.Alignable then return end
+					local side = self.Side or self.LastDockSide or rightSide
+					if self.Side == side then
+						static.SetSideVisible(side, true)
+						return
+					end
+					self:StopTweens()
+					self:AlignTo(side, self.LastDockPos or 1, self.LastDockSize or self.SizeY)
+				end
+
 				funcs.AlignTo = function(self,side,pos,size,silent)
 					if table.find(side.Windows,self) or self.Closed then return end
 
@@ -7321,8 +7373,9 @@ local EmbeddedModules = {
 					self.SizeX = side.Width
 					self.Gui.DisplayOrder = sideDisplayOrder + 1
 					for i,v in pairs(side.Windows) do v.Gui.DisplayOrder = sideDisplayOrder end
-					pos = math.min(#side.Windows+1, pos or 1)
+					pos = math.clamp(pos or 1, 1, #side.Windows+1)
 					self.SidePos = pos
+					self.LastDockSide, self.LastDockPos, self.LastDockSize = side, pos, self.SizeY
 					table.insert(side.Windows, pos, self)
 
 					if not silent then
@@ -14061,6 +14114,450 @@ Main = (function()
 		return window
 	end
 
+	Main.InitInspectionTools = function()
+		local owner, alive, cons = Main.MainGui, true, {}
+		local function connect(signal, callback)
+			local con = signal:Connect(callback)
+			cons[#cons + 1] = con
+			return con
+		end
+		local function path(obj)
+			local ok, name = pcall(function() return obj:GetFullName() end)
+			return ok and name or "<removed>"
+		end
+		local function reveal(obj)
+			if not obj or not nodes[obj] then return false end
+			Explorer.ClearSearch()
+			selection:Set(nodes[obj])
+			Explorer.Window:Show()
+			Explorer.ViewObj(obj)
+			return true
+		end
+		local function copy(text, status)
+			local clipboard = env.setclipboard or setclipboard
+			local ok = type(clipboard) == "function" and pcall(clipboard, text)
+			status.Text = ok and "Copied" or "Clipboard unavailable; copy from the text field"
+		end
+
+		-- A full-screen input shield prevents the picked button from activating.
+		local overlay = Instance.new("ScreenGui")
+		overlay.Name = "nDexUIPicker"
+		overlay.IgnoreGuiInset = true
+		overlay.ResetOnSpawn = false
+		overlay.DisplayOrder = 2147483647
+		overlay.Enabled = false
+		Main.ShowGui(overlay)
+		local shield = Instance.new("TextButton")
+		shield.Size = UDim2.fromScale(1, 1)
+		shield.BackgroundTransparency = 1
+		shield.Text = ""
+		shield.Modal = true
+		shield.Parent = overlay
+		local outline = Instance.new("Frame")
+		outline.BackgroundTransparency = 0.85
+		outline.BackgroundColor3 = Color3.fromRGB(50, 165, 255)
+		outline.BorderColor3 = outline.BackgroundColor3
+		outline.BorderSizePixel = 2
+		outline.Visible = false
+		outline.Parent = shield
+		local hint = nDexLabel(shield, "")
+		hint.Size = UDim2.new(1, -32, 0, 48)
+		hint.Position = UDim2.fromOffset(16, 48)
+		hint.BackgroundTransparency = 0.1
+		hint.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
+		hint.TextWrapped = true
+		local picking, pickCon, target, pickControl = false, nil, nil, nil
+		local hitIndex, lastPoint = 1, nil
+		local function ownGui(obj)
+			if obj:IsDescendantOf(overlay) then return true end
+			local reg = __nDexGenv and __nDexGenv.__nDexRegistry
+			for _, gui in ipairs(reg and reg.guis or {owner, Explorer.Window.Gui, Properties.Window.Gui}) do
+				if obj == gui or obj:IsDescendantOf(gui) then return true end
+			end
+			return false
+		end
+		local function updatePick(point)
+			if not picking then return end
+			if lastPoint and (point - lastPoint).Magnitude > 3 then hitIndex = 1 end
+			lastPoint = point
+			local hits, seen = {}, {}
+			local roots = {service.CoreGui}
+			local pg = service.Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+			if pg then roots[#roots + 1] = pg end
+			for _, root in ipairs(roots) do
+				local ok, objects = pcall(function() return root:GetGuiObjectsAtPosition(point.X, point.Y) end)
+				if ok then
+					for _, obj in ipairs(objects) do
+						if not ownGui(obj) and not seen[obj] and nodes[obj] then
+							seen[obj] = true
+							hits[#hits + 1] = obj
+						end
+					end
+				end
+			end
+			hitIndex = math.clamp(hitIndex, 1, math.max(1, #hits))
+			target = hits[hitIndex]
+			outline.Visible = target ~= nil
+			if target then
+				outline.Position = UDim2.fromOffset(target.AbsolutePosition.X, target.AbsolutePosition.Y)
+				outline.Size = UDim2.fromOffset(target.AbsoluteSize.X, target.AbsoluteSize.Y)
+				outline.Rotation = target.AbsoluteRotation
+			end
+			hint.Text = "Click/tap: select | Wheel: overlapping UI | Shift+click: parent | Esc: cancel\n" ..
+				(target and ("[" .. hitIndex .. "/" .. #hits .. "] " .. path(target) .. " (" .. target.ClassName .. ")") or "Hover over a game UI element")
+		end
+		local function setPicking(value)
+			picking, overlay.Enabled = value, value
+			if pickCon then pickCon:Disconnect() pickCon = nil end
+			target, lastPoint, hitIndex = nil, nil, 1
+			outline.Visible = false
+			if value then
+				Main.SetMainGuiOpen(false)
+				local elapsed = 0
+				pickCon = service.RunService.Heartbeat:Connect(function(dt)
+					elapsed = elapsed + dt
+					if elapsed < 1/30 then return end
+					elapsed = 0
+					updatePick(service.UserInputService:GetMouseLocation())
+				end)
+			end
+		end
+		pickControl = Main.CreateApp({Name = "Pick UI", IconMap = Main.LargeIcons, Icon = "Properties", OnClick = setPicking})
+		connect(service.UserInputService.InputChanged, function(input)
+			if picking and input.UserInputType == Enum.UserInputType.MouseWheel then
+				hitIndex = math.max(1, hitIndex + (input.Position.Z < 0 and 1 or -1))
+				updatePick(service.UserInputService:GetMouseLocation())
+			end
+		end)
+		connect(service.UserInputService.InputBegan, function(input, processed)
+			local uis = service.UserInputService
+			if input.KeyCode == Enum.KeyCode.Escape and picking then pickControl.Disable() return end
+			if not processed and not uis:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.U and
+				(uis:IsKeyDown(Enum.KeyCode.LeftControl) or uis:IsKeyDown(Enum.KeyCode.RightControl)) and
+				(uis:IsKeyDown(Enum.KeyCode.LeftShift) or uis:IsKeyDown(Enum.KeyCode.RightShift)) then
+				if picking then pickControl.Disable() else pickControl.Enable() end
+			end
+		end)
+		connect(shield.Activated, function(input)
+			if not picking then return end
+			local uis = service.UserInputService
+			local point = input and input.UserInputType == Enum.UserInputType.Touch and Vector2.new(input.Position.X, input.Position.Y) or uis:GetMouseLocation()
+			updatePick(point)
+			local obj = target
+			if obj and (uis:IsKeyDown(Enum.KeyCode.LeftShift) or uis:IsKeyDown(Enum.KeyCode.RightShift)) then obj = obj.Parent end
+			if obj and nodes[obj] then
+				-- Retain the shield through pointer release so the game button stays idle.
+				pickControl.Disable()
+				task.defer(function() if alive then reveal(obj) end end)
+			end
+		end)
+
+		-- Virtual rows and bounded, batched logs keep event traffic off the UI path.
+		local win = Lib.Window.new()
+		win:SetTitle("Remote Viewer")
+		win.MinX, win.MinY = 600, 420
+		win:Resize(760, 560)
+		local content = win.GuiElems.Content
+		local search = nDexTextBox(content, "Search remote name, class or path...")
+		search.Position = UDim2.fromOffset(6, 4)
+		search.Size = UDim2.new(1, -12, 0, 24)
+		local status = nDexLabel(content, "Select a remote to inspect incoming events")
+		status.Position = UDim2.fromOffset(6, 116)
+		status.Size = UDim2.new(1, -12, 0, 22)
+		status.TextTruncate = Enum.TextTruncate.AtEnd
+		local list = Instance.new("ScrollingFrame")
+		list.Position = UDim2.fromOffset(6, 140)
+		list.Size = UDim2.new(1, -12, 0.5, -70)
+		list.BackgroundTransparency = 1
+		list.BorderSizePixel = 0
+		list.ScrollBarThickness = 6
+		list.ScrollingDirection = Enum.ScrollingDirection.Y
+		list.Parent = content
+		local detailScroll = Instance.new("ScrollingFrame")
+		detailScroll.Position = UDim2.new(0, 6, 0.5, 74)
+		detailScroll.Size = UDim2.new(1, -12, 0.5, -80)
+		detailScroll.BackgroundTransparency = 1
+		detailScroll.BorderSizePixel = 0
+		detailScroll.ScrollBarThickness = 6
+		detailScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+		detailScroll.Parent = content
+		local detail = nDexTextBox(detailScroll, "Incoming event arguments appear here")
+		detail.Size = UDim2.new(1, -8, 0, 100)
+		detail.MultiLine = true
+		detail.TextWrapped = true
+		detail.TextEditable = false
+		detail.TextYAlignment = Enum.TextYAlignment.Top
+		detail.Font = Enum.Font.Code
+		detail.TextSize = 12
+		local autoScroll = true
+		connect(detail:GetPropertyChangedSignal("TextBounds"), function()
+			local height = math.max(100, detail.TextBounds.Y + 8)
+			detail.Size = UDim2.new(1, -8, 0, height)
+			detailScroll.CanvasSize = UDim2.fromOffset(0, height)
+			if autoScroll then detailScroll.CanvasPosition = Vector2.new(0, math.max(0, height - detailScroll.AbsoluteSize.Y)) end
+		end)
+		local remotes, filtered, rows, logs = {}, {}, {}, {}
+		local selected, addedCon, removedCon, pulseCon
+		local eventCons, activity = {}, {}
+		local activeOnly, logAll, logging = false, false, true
+		local recentSeconds, sortMode, typeMode = 5, "Path", "All types"
+		local bucket, samples, skipped = -1, 0, 0
+		local filter, render, observe, attachEvent
+		local nextExpiry = math.huge
+		local paused, dirty, logDirty, total = false, false, false, 0
+		local searchVersion = 0
+		local function isRemote(obj)
+			return obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") or obj:IsA("UnreliableRemoteEvent")
+		end
+		local function disconnectEvent()
+			for obj, con in pairs(eventCons) do con:Disconnect() eventCons[obj] = nil end
+		end
+		local function summarize(value)
+			local kind = typeof(value)
+			if kind == "Instance" then return path(value) end
+			if kind == "table" then return "<table>" end
+			if kind == "string" then return string.format("%q", value:sub(1, 160)) end
+			return tostring(value):sub(1, 160)
+		end
+		attachEvent = function(obj)
+			if eventCons[obj] or obj:IsA("RemoteFunction") or not obj.Parent then return end
+			if paused or not win:IsContentVisible() then return end
+			if not (activeOnly or logAll or obj == selected) then return end
+			local ok, con = pcall(function()
+				return obj.OnClientEvent:Connect(function(...)
+					local now = os.clock()
+					local stats = activity[obj]
+					if not stats then stats = {Count = 0} activity[obj] = stats end
+					local wasActive = stats.Last and now - stats.Last <= recentSeconds
+					stats.Count = stats.Count + 1
+					stats.Last = now
+					if activeOnly and not wasActive then dirty = true end
+					nextExpiry = math.min(nextExpiry, now + recentSeconds)
+					logDirty = true
+					if not logging or (not logAll and obj ~= selected) then return end
+					total = total + 1
+					local second = math.floor(now)
+					if second ~= bucket then bucket, samples = second, 0 end
+					if samples >= 30 then skipped = skipped + 1 return end
+					samples = samples + 1
+					local values, args = table.pack(...), {}
+					for i = 1, math.min(values.n, 12) do args[i] = summarize(values[i]) end
+					if values.n > 12 then args[#args + 1] = "..." end
+					logs[#logs + 1] = {Obj = obj, Text = string.format("[%.2f] %s (%d args) %s", now, path(obj), values.n, table.concat(args, ", "))}
+					if #logs > 100 then table.remove(logs, 1) end
+				end)
+			end)
+			if ok then eventCons[obj] = con else status.Text = "Cannot observe " .. path(obj) end
+		end
+		observe = function()
+			logDirty = true
+			if paused or not win:IsContentVisible() then disconnectEvent() return end
+			-- Selection changes reuse global observers instead of reconnecting them.
+			for obj, con in pairs(eventCons) do
+				if not remotes[obj] or not obj.Parent or not (activeOnly or logAll or obj == selected) then
+					con:Disconnect()
+					eventCons[obj] = nil
+				end
+			end
+			if activeOnly or logAll then
+				for obj in pairs(remotes) do attachEvent(obj) end
+			elseif selected then attachEvent(selected) end
+			logDirty = true
+		end
+		local function choose(obj)
+			selected = obj
+			logDirty = true
+			detail.Text = path(obj) .. "\n" .. obj.ClassName .. "\nIncoming only. Tables summarized. Last 100 samples; maximum 30/s shared across remotes."
+			status.Text = path(obj)
+			observe()
+		end
+		render = function()
+			if not win:IsContentVisible() then return end
+			local offset = math.floor(list.CanvasPosition.Y / 24)
+			local count = math.max(1, math.ceil(list.AbsoluteSize.Y / 24) + 1)
+			for i = 1, count do
+				local row = rows[i]
+				if not row then
+					row = nDexButton(list, "")
+					row.TextXAlignment = Enum.TextXAlignment.Left
+					row.TextTruncate = Enum.TextTruncate.AtEnd
+					rows[i] = row
+					row.Activated:Connect(function()
+						local item = filtered[math.floor(row.Position.Y.Offset / 24) + 1]
+						if item and item.Obj.Parent then choose(item.Obj) render() end
+					end)
+				end
+				local item = filtered[offset + i]
+				row.Visible = item ~= nil
+				row.Position = UDim2.fromOffset(0, (offset + i - 1) * 24)
+				row.Size = UDim2.new(1, -8, 0, 22)
+				if item then
+					local stats = activity[item.Obj]
+					local recent = stats and os.clock() - stats.Last <= recentSeconds
+					row.Text = (recent and "[ACTIVE] " or "") .. "[" .. item.Obj.ClassName .. "] " .. item.Path .. (stats and (" | " .. stats.Count .. " events") or "")
+					row.BackgroundColor3 = item.Obj == selected and Settings.Theme.ListSelection or Settings.Theme.Button
+				end
+			end
+			for i = count + 1, #rows do rows[i].Visible = false end
+		end
+		filter = function(resetScroll)
+			filtered = {}
+			local query = search.Text:lower()
+			local now = os.clock()
+			nextExpiry = math.huge
+			for obj in pairs(remotes) do
+				if obj.Parent then
+					local stats = activity[obj]
+					local recent = stats and now - stats.Last <= recentSeconds
+					if recent then nextExpiry = math.min(nextExpiry, stats.Last + recentSeconds) end
+					local classMatches = typeMode == "All types" or (typeMode == "Functions" and obj:IsA("RemoteFunction")) or (typeMode == "Events" and not obj:IsA("RemoteFunction"))
+					local name = path(obj)
+					if classMatches and (not activeOnly or recent) and (obj.ClassName .. " " .. name):lower():find(query, 1, true) then
+						filtered[#filtered + 1] = {Obj = obj, Path = name}
+					end
+				end
+			end
+			table.sort(filtered, function(a, b)
+				local sa, sb = activity[a.Obj], activity[b.Obj]
+				local va = sa and (sortMode == "Count" and sa.Count or sa.Last) or 0
+				local vb = sb and (sortMode == "Count" and sb.Count or sb.Last) or 0
+				if sortMode ~= "Path" and va ~= vb then return va > vb end
+				return a.Path < b.Path
+			end)
+			list.CanvasSize = UDim2.fromOffset(0, #filtered * 24)
+			local y = resetScroll and 0 or math.clamp(list.CanvasPosition.Y, 0, math.max(0, #filtered * 24 - list.AbsoluteSize.Y))
+			list.CanvasPosition = Vector2.new(0, y)
+			win:SetTitle("Remote Viewer (" .. #filtered .. ")")
+			dirty = false
+			render()
+		end
+		local function scan()
+			remotes = {}
+			for obj in pairs(nodes) do if isRemote(obj) then remotes[obj] = true end end
+			for obj in pairs(activity) do if not remotes[obj] or not obj.Parent then activity[obj] = nil end end
+			observe()
+			filter()
+		end
+		local buttons = {
+			{"Refresh", scan},
+			{"Jump", function() if not reveal(selected) then status.Text = "Select an available remote first" end end},
+			{"Copy path", function() if selected then copy(path(selected), status) end end},
+			{"Pause", function() paused = not paused observe() end},
+			{"Clear", function() logs, total, skipped, bucket, samples = {}, 0, 0, -1, 0 detail.Text = "" logDirty = true end},
+			{"Copy log", function() copy(detail.Text, status) end},
+		}
+		for i, data in ipairs(buttons) do
+			local button = nDexButton(content, data[1], UDim2.new(1/6, -8, 0, 24))
+			button.Position = UDim2.new((i - 1)/6, 6, 0, 32)
+			connect(button.Activated, function()
+				data[2]()
+				if data[1] == "Pause" then button.Text = paused and "Resume" or "Pause" end
+			end)
+		end
+		local function toggle(column, row, text, callback)
+			local button = nDexButton(content, text, UDim2.new(0.25, -8, 0, 24))
+			button.Position = UDim2.new(column * 0.25, 6, 0, 60 + row * 28)
+			connect(button.Activated, function()
+				button.Text = callback()
+				filter(true)
+				logDirty = true
+			end)
+		end
+		toggle(0, 0, "Show: All", function()
+			activeOnly = not activeOnly observe()
+			return activeOnly and "Show: Active" or "Show: All"
+		end)
+		toggle(1, 0, "Log: Selected", function()
+			logAll = not logAll observe()
+			return logAll and "Log: All" or "Log: Selected"
+		end)
+		toggle(2, 0, "Logging: ON", function()
+			logging = not logging
+			return logging and "Logging: ON" or "Logging: OFF"
+		end)
+		toggle(3, 0, "Active: 5s", function()
+			recentSeconds = recentSeconds == 5 and 15 or (recentSeconds == 15 and 60 or 5)
+			return "Active: " .. recentSeconds .. "s"
+		end)
+		toggle(0, 1, "Sort: Path", function()
+			sortMode = sortMode == "Path" and "Recent" or (sortMode == "Recent" and "Count" or "Path")
+			return "Sort: " .. sortMode
+		end)
+		toggle(1, 1, "All types", function()
+			typeMode = typeMode == "All types" and "Events" or (typeMode == "Events" and "Functions" or "All types")
+			return typeMode
+		end)
+		toggle(2, 1, "Auto-scroll: ON", function()
+			autoScroll = not autoScroll
+			return autoScroll and "Auto-scroll: ON" or "Auto-scroll: OFF"
+		end)
+		toggle(3, 1, "Reset activity", function()
+			activity, nextExpiry = {}, math.huge
+			return "Reset activity"
+		end)
+		connect(search:GetPropertyChangedSignal("Text"), function()
+			searchVersion = searchVersion + 1
+			local version = searchVersion
+			task.delay(0.15, function() if alive and version == searchVersion and win:IsContentVisible() then filter(true) end end)
+		end)
+		connect(list:GetPropertyChangedSignal("CanvasPosition"), render)
+		connect(list:GetPropertyChangedSignal("AbsoluteSize"), render)
+		local function stopViewer()
+			disconnectEvent()
+			for _, con in pairs({addedCon, removedCon, pulseCon}) do con:Disconnect() end
+			addedCon, removedCon, pulseCon = nil, nil, nil
+		end
+		local function startViewer()
+			stopViewer()
+			addedCon = game.DescendantAdded:Connect(function(obj) if isRemote(obj) then remotes[obj] = true dirty = true attachEvent(obj) end end)
+			removedCon = game.DescendantRemoving:Connect(function(obj)
+				if remotes[obj] then remotes[obj] = nil activity[obj] = nil dirty = true end
+				if eventCons[obj] then eventCons[obj]:Disconnect() eventCons[obj] = nil end
+				if obj == selected then selected = nil logDirty = true status.Text = "Selected remote was removed" end
+			end)
+			scan()
+			local elapsed, wasVisible = 0, win:IsContentVisible()
+			pulseCon = service.RunService.Heartbeat:Connect(function(dt)
+				elapsed = elapsed + dt
+				if elapsed < 0.2 then return end
+				elapsed = 0
+				local visible = win:IsContentVisible()
+				if visible ~= wasVisible then wasVisible = visible observe() end
+				if not visible then return end
+				if dirty or os.clock() > nextExpiry or (logDirty and sortMode ~= "Path") then filter() else render() end
+				if logDirty then
+					logDirty = false
+					local lines = {logAll and "All remotes | incoming client events" or (selected and (path(selected) .. " [" .. selected.ClassName .. "]") or "Select a remote, or enable Log: All")}
+					local shown = 0
+					for _, entry in ipairs(logs) do
+						if logAll or entry.Obj == selected then lines[#lines + 1] = entry.Text shown = shown + 1 end
+					end
+					if not logAll and selected and selected:IsA("RemoteFunction") then lines[#lines + 1] = "Metadata only. Existing callbacks are preserved." end
+					detail.Text = table.concat(lines, "\n")
+					if autoScroll then
+						local height = math.max(100, detail.TextBounds.Y + 8)
+						detailScroll.CanvasPosition = Vector2.new(0, math.max(0, height - detailScroll.AbsoluteSize.Y))
+					end
+					local stats = selected and activity[selected]
+					status.Text = (paused and "Paused" or (logging and "Incoming" or "Logging OFF")) .. " | " .. total .. " logged events | " .. shown .. "/100 samples | " .. skipped .. " skipped" .. (stats and (" | Selected: " .. stats.Count) or "")
+				end
+			end)
+		end
+		connect(win.OnActivate, startViewer)
+		connect(win.OnRestore, startViewer)
+		connect(win.OnDeactivate, stopViewer)
+		connect(win.OnMinimize, stopViewer)
+		Main.CreateApp({Name = "Remote Viewer", IconMap = Main.LargeIcons, Icon = "Watcher", Window = win})
+		owner.Destroying:Connect(function()
+			alive = false
+			setPicking(false)
+			stopViewer()
+			for _, con in ipairs(cons) do con:Disconnect() end
+			overlay:Destroy()
+		end)
+	end
+
+
 	Main.CreateMainGui = function()
 		local gui = create({
 			{1,"ScreenGui",{IgnoreGuiInset=true,Name="MainMenu",}},
@@ -14250,6 +14747,7 @@ Main = (function()
 		end)
 
 		Lib.ShowGui(gui)
+		Main.InitInspectionTools()
 	end
 
 	Main.SetupFilesystem = function()
