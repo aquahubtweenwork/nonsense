@@ -14148,6 +14148,7 @@ Main = (function()
 		overlay.Enabled = false
 		Main.ShowGui(overlay)
 		local shield = Instance.new("TextButton")
+		shield.Name = "PickerShield"
 		shield.Size = UDim2.fromScale(1, 1)
 		shield.BackgroundTransparency = 1
 		shield.Text = ""
@@ -14166,8 +14167,48 @@ Main = (function()
 		hint.BackgroundTransparency = 0.1
 		hint.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
 		hint.TextWrapped = true
+		local pickScope = "All"
+		local scopeButton = nDexButton(overlay, "UI: All", UDim2.fromOffset(220, 26))
+		scopeButton.Name = "PickerScope"
+		scopeButton.Position = UDim2.fromOffset(16, 104)
+		scopeButton.ZIndex = 5
+		local toolbar = Explorer.GuiElems.ToolBar
+		local scopeShortcut = nDexButton(toolbar, "UI: All", UDim2.fromOffset(100, 18))
+		scopeShortcut.Name = "PickerScope"
+		scopeShortcut.Position = UDim2.new(1, -152, 0, 1)
+		toolbar.SearchFrame.Size = UDim2.new(1, -158, 0, 18)
 		local picking, pickCon, target, pickControl = false, nil, nil, nil
 		local hitIndex, lastPoint = 1, nil
+		local setup = Instance.new("Frame")
+		setup.Name = "PickerSetup"
+		setup.AnchorPoint = Vector2.new(0.5, 0.5)
+		setup.Position = UDim2.fromScale(0.5, 0.5)
+		setup.Size = UDim2.fromOffset(380, 210)
+		setup.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
+		setup.BorderSizePixel = 0
+		setup.Visible = false
+		setup.Active = true
+		setup.Parent = overlay
+		local setupTitle = nDexLabel(setup, "Pick UI")
+		setupTitle.Position = UDim2.fromOffset(16, 12)
+		setupTitle.TextSize = 22
+		local setupHelp = nDexLabel(setup, "Choose which UI to inspect, then start picking.")
+		setupHelp.Position = UDim2.fromOffset(16, 44)
+		setupHelp.Size = UDim2.new(1, -32, 0, 24)
+		local scopeOptions = {}
+		for i, name in ipairs({"All", "PlayerGui", "CoreGui"}) do
+			local button = nDexButton(setup, name, UDim2.fromOffset(108, 32))
+			button.Name = "Scope" .. name
+			button.Position = UDim2.fromOffset(16 + (i - 1) * 120, 82)
+			scopeOptions[name] = button
+		end
+		local setupStatus = nDexLabel(setup, "")
+		setupStatus.Position = UDim2.fromOffset(16, 122)
+		setupStatus.Size = UDim2.new(1, -32, 0, 20)
+		local startButton = nDexButton(setup, "Start picking", UDim2.fromOffset(220, 32))
+		startButton.Position = UDim2.fromOffset(16, 160)
+		local cancelButton = nDexButton(setup, "Cancel", UDim2.fromOffset(108, 32))
+		cancelButton.Position = UDim2.fromOffset(256, 160)
 		local function ownGui(obj)
 			if obj:IsDescendantOf(overlay) then return true end
 			local reg = __nDexGenv and __nDexGenv.__nDexRegistry
@@ -14181,9 +14222,10 @@ Main = (function()
 			if lastPoint and (point - lastPoint).Magnitude > 3 then hitIndex = 1 end
 			lastPoint = point
 			local hits, seen = {}, {}
-			local roots = {service.CoreGui}
+			local roots = {}
+			if pickScope ~= "PlayerGui" then roots[#roots + 1] = service.CoreGui end
 			local pg = service.Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
-			if pg then roots[#roots + 1] = pg end
+			if pg and pickScope ~= "CoreGui" then roots[#roots + 1] = pg end
 			for _, root in ipairs(roots) do
 				local ok, objects = pcall(function() return root:GetGuiObjectsAtPosition(point.X, point.Y) end)
 				if ok then
@@ -14203,11 +14245,31 @@ Main = (function()
 				outline.Size = UDim2.fromOffset(target.AbsoluteSize.X, target.AbsoluteSize.Y)
 				outline.Rotation = target.AbsoluteRotation
 			end
-			hint.Text = "Click/tap: select | Wheel: overlapping UI | Shift+click: parent | Esc: cancel\n" ..
-				(target and ("[" .. hitIndex .. "/" .. #hits .. "] " .. path(target) .. " (" .. target.ClassName .. ")") or "Hover over a game UI element")
+			hint.Text = "Click/tap: select | Wheel: overlapping UI | Shift+click: parent | Tab: source | Esc: cancel\n" ..
+				(target and ("[" .. pickScope .. " " .. hitIndex .. "/" .. #hits .. "] " .. path(target) .. " (" .. target.ClassName .. ")") or ("No indexed UI under pointer in " .. pickScope))
 		end
+		local function setScope(value)
+			pickScope = value
+			scopeButton.Text, scopeShortcut.Text = "UI: " .. pickScope, "UI: " .. pickScope
+			setupStatus.Text = "Selected: " .. pickScope
+			for name, button in pairs(scopeOptions) do
+				button.Text = name
+				button.BackgroundColor3 = name == pickScope and Settings.Theme.ListSelection or Settings.Theme.Button
+			end
+			target, hitIndex, lastPoint = nil, 1, nil
+			outline.Visible = false
+			if picking then updatePick(service.UserInputService:GetMouseLocation()) end
+		end
+		local function cycleScope()
+			setScope(pickScope == "All" and "PlayerGui" or (pickScope == "PlayerGui" and "CoreGui" or "All"))
+		end
+		for name, button in pairs(scopeOptions) do connect(button.Activated, function() setScope(name) end) end
+		setScope(pickScope)
+		connect(scopeButton.Activated, cycleScope)
+		connect(scopeShortcut.Activated, cycleScope)
 		local function setPicking(value)
 			picking, overlay.Enabled = value, value
+			shield.Visible, scopeButton.Visible, setup.Visible = value, value, false
 			if pickCon then pickCon:Disconnect() pickCon = nil end
 			target, lastPoint, hitIndex = nil, nil, 1
 			outline.Visible = false
@@ -14222,7 +14284,19 @@ Main = (function()
 				end)
 			end
 		end
-		pickControl = Main.CreateApp({Name = "Pick UI", IconMap = Main.LargeIcons, Icon = "Properties", OnClick = setPicking})
+		local function showSetup(value)
+			setPicking(false)
+			if not value then return end
+			Main.SetMainGuiOpen(false)
+			overlay.Enabled = true
+			setup.Visible = true
+		end
+		pickControl = Main.CreateApp({Name = "Pick UI", IconMap = Main.LargeIcons, Icon = "Properties", OnClick = showSetup})
+		connect(startButton.Activated, function()
+			if not alive or not setup.Visible or not overlay.Enabled then return end
+			setPicking(true)
+		end)
+		connect(cancelButton.Activated, function() pickControl.Disable() end)
 		connect(service.UserInputService.InputChanged, function(input)
 			if picking and input.UserInputType == Enum.UserInputType.MouseWheel then
 				hitIndex = math.max(1, hitIndex + (input.Position.Z < 0 and 1 or -1))
@@ -14231,17 +14305,21 @@ Main = (function()
 		end)
 		connect(service.UserInputService.InputBegan, function(input, processed)
 			local uis = service.UserInputService
-			if input.KeyCode == Enum.KeyCode.Escape and picking then pickControl.Disable() return end
+			if input.KeyCode == Enum.KeyCode.Escape and overlay.Enabled then pickControl.Disable() return end
+			if input.KeyCode == Enum.KeyCode.Tab and picking then cycleScope() return end
 			if not processed and not uis:GetFocusedTextBox() and input.KeyCode == Enum.KeyCode.U and
 				(uis:IsKeyDown(Enum.KeyCode.LeftControl) or uis:IsKeyDown(Enum.KeyCode.RightControl)) and
 				(uis:IsKeyDown(Enum.KeyCode.LeftShift) or uis:IsKeyDown(Enum.KeyCode.RightShift)) then
-				if picking then pickControl.Disable() else pickControl.Enable() end
+				if overlay.Enabled then pickControl.Disable() else pickControl.Enable() end
 			end
 		end)
 		connect(shield.Activated, function(input)
 			if not picking then return end
 			local uis = service.UserInputService
 			local point = input and input.UserInputType == Enum.UserInputType.Touch and Vector2.new(input.Position.X, input.Position.Y) or uis:GetMouseLocation()
+			-- Source controls never commit a selection through the input shield.
+			local buttonPos, buttonSize = scopeButton.AbsolutePosition, scopeButton.AbsoluteSize
+			if point.X >= buttonPos.X and point.X <= buttonPos.X + buttonSize.X and point.Y >= buttonPos.Y and point.Y <= buttonPos.Y + buttonSize.Y then return end
 			updatePick(point)
 			local obj = target
 			if obj and (uis:IsKeyDown(Enum.KeyCode.LeftShift) or uis:IsKeyDown(Enum.KeyCode.RightShift)) then obj = obj.Parent end
